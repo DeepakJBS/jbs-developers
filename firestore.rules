@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPrimaryOwner() {
+      return isVerifiedEmail() && request.auth.token.email == 'personal.deepak.chaudhary@gmail.com';
+    }
+
+    function isAdmin() {
+      return isPrimaryOwner() || (
+        isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidImageUrl(url) {
+      return url is string &&
+        url.size() >= 1 &&
+        url.size() <= 2000 &&
+        url.matches('^(https://|/src/assets/|/api/uploads/).+');
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 160 &&
+        email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidPhone(phone) {
+      return phone is string &&
+        phone.size() >= 7 &&
+        phone.size() <= 20 &&
+        phone.matches('^[0-9+\\-()\\s]{7,20}$');
+    }
+
+    function isValidGalleryPhoto(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.category is string && data.category in ['Residential', 'Commercial', 'Interiors', 'Site Progress'] &&
+        data.location is string && data.location.size() >= 2 && data.location.size() <= 120 &&
+        data.date is string && data.date.size() >= 4 && data.date.size() <= 40 &&
+        isValidImageUrl(data.imageUrl) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEnquiry(data) {
+      return data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        isValidPhone(data.phone) &&
+        isValidEmail(data.email) &&
+        data.serviceType is string &&
+        data.serviceType in [
+          'Construction',
+          'Interiors',
+          'Buy Property',
+          'Sell Property',
+          'Residential Construction',
+          'Commercial Construction',
+          'Real Estate Advisory'
+        ] &&
+        (!('budgetLocation' in data) || (data.budgetLocation is string && data.budgetLocation.size() <= 240)) &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 2000 &&
+        data.status is string && data.status in ['New', 'Contacted', 'Closed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidJobApplication(data) {
+      return data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        isValidPhone(data.phone) &&
+        isValidEmail(data.email) &&
+        data.role is string && data.role.size() >= 2 && data.role.size() <= 120 &&
+        data.experience is string && data.experience.size() >= 1 && data.experience.size() <= 60 &&
+        (!('resumeLink' in data) || (data.resumeLink is string && data.resumeLink.size() <= 500 && (data.resumeLink == '' || data.resumeLink.matches('^https://.+')))) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500)) &&
+        data.status is string && data.status in ['Submitted', 'Shortlisted', 'Reviewed'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return isValidEmail(data.email) &&
+        data.role == 'admin' &&
+        data.addedAt is timestamp;
+    }
+
+    // Gallery Showcase: publicly viewable, admin-managed
+    match /galleryPhotos/{photoId} {
+      allow get: if isValidId(photoId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+        isValidId(photoId) &&
+        isValidGalleryPhoto(incoming()) &&
+        incoming().keys().hasAll(['title', 'category', 'location', 'date', 'imageUrl', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'category', 'location', 'date', 'imageUrl', 'description', 'sortOrder', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isSignedIn() &&
+        isValidId(photoId) &&
+        isValidGalleryPhoto(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'location', 'date', 'imageUrl', 'description', 'sortOrder', 'updatedAt']) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(photoId) && isAdmin();
+    }
+
+    // Client Enquiries: PII isolated — public create only, admin-only read/update/delete
+    match /enquiries/{enquiryId} {
+      allow get: if isSignedIn() && isValidId(enquiryId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isValidId(enquiryId) &&
+        isValidEnquiry(incoming()) &&
+        incoming().keys().hasAll(['fullName', 'phone', 'email', 'serviceType', 'message', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['fullName', 'phone', 'email', 'serviceType', 'budgetLocation', 'message', 'status', 'createdAt']) &&
+        incoming().status == 'New' &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(enquiryId) &&
+        isValidEnquiry(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+        incoming().createdAt == existing().createdAt &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(enquiryId) && isAdmin();
+    }
+
+    // Career Applications: PII isolated — public create only, admin-only read/update/delete
+    match /jobApplications/{applicationId} {
+      allow get: if isSignedIn() && isValidId(applicationId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isValidId(applicationId) &&
+        isValidJobApplication(incoming()) &&
+        incoming().keys().hasAll(['fullName', 'phone', 'email', 'role', 'experience', 'status', 'createdAt']) &&
+        incoming().keys().hasOnly(['fullName', 'phone', 'email', 'role', 'experience', 'resumeLink', 'notes', 'status', 'createdAt']) &&
+        incoming().status == 'Submitted' &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(applicationId) &&
+        isValidJobApplication(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+        incoming().createdAt == existing().createdAt &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(applicationId) && isAdmin();
+    }
+
+    // Admin registry: self-read allowed, primary owner manages records
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidAdminUser(incoming()) &&
+        incoming().keys().hasAll(['email', 'role', 'addedAt']) &&
+        incoming().keys().hasOnly(['email', 'role', 'addedAt']) &&
+        incoming().addedAt == request.time &&
+        isPrimaryOwner();
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidAdminUser(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']) &&
+        isPrimaryOwner();
+      allow delete: if isSignedIn() && isValidId(userId) && isPrimaryOwner();
+    }
+  }
+}
